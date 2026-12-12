@@ -1,5 +1,5 @@
 import { PrismaClient } from "@prisma/client";
-import bcrypt from "bcrypt";
+import bcryptjs from "bcryptjs";
 import { calculateSemesterAndCGPA } from "../lib/calculator";
 
 const prisma = new PrismaClient();
@@ -7,7 +7,7 @@ const prisma = new PrismaClient();
 async function main() {
   const demoFullName = "Demo Student";
   const demoFullNameKey = demoFullName.trim().toLowerCase();
-  const passwordHash = await bcrypt.hash("demo1234", 10);
+  const passwordHash = await bcryptjs.hash("demo1234", 10);
 
   const user = await prisma.user.upsert({
     where: { fullNameKey: demoFullNameKey },

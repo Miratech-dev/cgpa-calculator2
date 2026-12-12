@@ -18,9 +18,11 @@
     "seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "@prisma/adapter-neon": "^7.10.1",
     "@prisma/client": "^6.19.3",
     "@vercel/blob": "^2.9.0",
-    "bcrypt": "latest",
+    "bcryptjs": "^3.0.3",
     "docx": "latest",
     "next": "latest",
     "pdf-lib": "^1.17.1",
@@ -30,6 +32,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "latest",
     "@types/bcrypt": "latest",
+    "@types/bcryptjs": "^2.4.6",
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",

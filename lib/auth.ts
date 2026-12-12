@@ -1,4 +1,4 @@
-import bcrypt from "bcrypt";
+import bcryptjs from "bcryptjs";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { NextResponse } from "next/server";
@@ -25,7 +25,7 @@ export interface SessionUser {
 }
 
 export async function hashPassword(password: string): Promise<string> {
-  return bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+  return bcryptjs.hash(password, BCRYPT_SALT_ROUNDS);
 }
 
 export async function verifyPassword(
@@ -33,10 +33,10 @@ export async function verifyPassword(
   passwordHash: string | null | undefined,
 ): Promise<boolean> {
   if (!passwordHash) {
-    await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+    await bcryptjs.compare(password, DUMMY_BCRYPT_HASH);
     return false;
   }
-  return bcrypt.compare(password, passwordHash);
+  return bcryptjs.compare(password, passwordHash);
 }
 
 const isProduction = process.env.NODE_ENV === "production";
