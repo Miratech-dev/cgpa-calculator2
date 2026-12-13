@@ -1,4 +1,3 @@
-import { del, put } from "@vercel/blob";
 import { MAX_PHOTO_SIZE_BYTES, validatePhotoFileMeta } from "./validation";
 
 export interface DetectedImageType {
@@ -6,15 +5,9 @@ export interface DetectedImageType {
   mime: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
 }
 
-/**
- * Verifies the actual file signature (magic bytes) rather than trusting the client extension.
- */
 export function detectImageType(buffer: Buffer): DetectedImageType | null {
-  if (buffer.length < 12) {
-    return null;
-  }
+  if (buffer.length < 12) return null;
 
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     buffer[0] === 0x89 &&
     buffer[1] === 0x50 &&
@@ -28,18 +21,15 @@ export function detectImageType(buffer: Buffer): DetectedImageType | null {
     return { ext: "png", mime: "image/png" };
   }
 
-  // JPEG: FF D8 FF
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return { ext: "jpg", mime: "image/jpeg" };
   }
 
-  // GIF: GIF87a or GIF89a
   const gifHeader = buffer.subarray(0, 6).toString("ascii");
   if (gifHeader === "GIF87a" || gifHeader === "GIF89a") {
     return { ext: "gif", mime: "image/gif" };
   }
 
-  // WebP: RIFF....WEBP
   const riff = buffer.subarray(0, 4).toString("ascii");
   const webp = buffer.subarray(8, 12).toString("ascii");
   if (riff === "RIFF" && webp === "WEBP") {
@@ -49,9 +39,6 @@ export function detectImageType(buffer: Buffer): DetectedImageType | null {
   return null;
 }
 
-/**
- * Strips path segments and unsafe characters from a user-supplied filename.
- */
 export function sanitizeFilenameBase(originalName: string): string {
   const baseName = originalName.split(/[\\/]/).pop() ?? "";
   const withoutExt = baseName.replace(/\.[^.]+$/, "");
@@ -65,12 +52,8 @@ export function sanitizeFilenameBase(originalName: string): string {
   return cleaned || "photo";
 }
 
-export class UploadValidationError extends Error {}
+export class UploadValidationError extends Error { }
 
-/**
- * Validates, sanitizes, and uploads a profile photo to Vercel Blob.
- * Returns the public Blob URL stored in User.photoPath.
- */
 export async function saveProfilePhoto(file: File): Promise<string> {
   const metaError = validatePhotoFileMeta({
     name: file.name,
@@ -104,19 +87,30 @@ export async function saveProfilePhoto(file: File): Promise<string> {
   const sanitizedBase = sanitizeFilenameBase(file.name);
   const pathname = `avatars/${Date.now()}-${sanitizedBase}.${detected.ext}`;
 
-  const blob = await put(pathname, buffer, {
-    access: "public",
-    contentType: detected.mime,
-    addRandomSuffix: true,
-    token,
-  });
+  const uploadResponse = await fetch(
+    `https://blob.vercel-storage.com/${pathname}`,
+    {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-api-version": "7",
+        "x-content-type": detected.mime,
+        "x-add-random-suffix": "1",
+      },
+      body: new Uint8Array(buffer),
+    },
+  );
 
+  if (!uploadResponse.ok) {
+    const errText = await uploadResponse.text().catch(() => "");
+    console.error("Blob upload failed:", uploadResponse.status, errText);
+    throw new UploadValidationError("Unable to upload profile photo.");
+  }
+
+  const blob = (await uploadResponse.json()) as { url: string };
   return blob.url;
 }
 
-/**
- * Deletes an uploaded blob safely (used to roll back if signup persistence fails).
- */
 export async function deleteUploadedPhoto(
   photoUrl: string | null | undefined,
 ): Promise<void> {
@@ -126,15 +120,20 @@ export async function deleteUploadedPhoto(
   if (!token) return;
 
   try {
-    await del(photoUrl, { token });
+    await fetch("https://blob.vercel-storage.com/delete", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-api-version": "7",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ urls: [photoUrl] }),
+    });
   } catch {
     // Ignore cleanup errors for transient or already-deleted blobs
   }
 }
 
-/**
- * Fetches a remote profile photo (Vercel Blob URL) into memory for PDF embedding.
- */
 export async function fetchRemotePhotoBuffer(
   photoUrl: string | null | undefined,
 ): Promise<{ buffer: Uint8Array; contentType: string } | null> {
