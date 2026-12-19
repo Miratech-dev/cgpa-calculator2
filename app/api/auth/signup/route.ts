@@ -128,10 +128,11 @@ export async function POST(request: Request) {
     }
 
     console.error("Sign-up error:", error);
-    return NextResponse.json(
-      { error: "Unable to create account right now. Please try again." },
-      { status: 500 },
-    );
+    const message =
+      error instanceof Error && error.message.includes("SESSION_SECRET")
+        ? "Authentication is not configured (SESSION_SECRET missing)."
+        : "Unable to create account right now. Please try again.";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 

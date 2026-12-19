@@ -59,7 +59,11 @@ export function SignInForm() {
         if (data.fieldErrors) {
           setFieldErrors(data.fieldErrors);
         }
-        const message = data.error || "Invalid Full Name or Password.";
+        const fallbackMessage =
+          response.status === 401
+            ? "Invalid Full Name or Password."
+            : "Unable to sign in right now. Please try again.";
+        const message = data.error || fallbackMessage;
         setFormError(message);
         showToast(message, "error");
         return;
