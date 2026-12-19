@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import {
   isEarlierSemester,
@@ -6,7 +7,10 @@ import {
   parseYearLevel,
 } from "@/lib/academic-records";
 import { getSessionUser } from "@/lib/auth";
-import { calculateSemesterAndCGPA } from "@/lib/calculator";
+import {
+  type CalculatedCourse,
+  calculateSemesterAndCGPA,
+} from "@/lib/calculator";
 import { type RawCourseRow, validateCourseRows } from "@/lib/course-validation";
 import { prisma } from "@/lib/prisma";
 import { recalculateLaterSemesters } from "@/lib/recalculate";
@@ -16,6 +20,42 @@ interface CalculateRequestBody {
   yearLevel?: unknown;
   semester?: unknown;
   courses?: unknown;
+}
+
+/**
+ * Inserts course rows in a single parameterized SQL statement so it runs cleanly
+ * over stateless HTTP adapters (PrismaNeonHttp) without starting a DB transaction.
+ * Generated IDs share a monotonic prefix + zero-padded index so `orderBy: { id: "asc" }`
+ * preserves the submitted course row order.
+ */
+async function insertCoursesForRecord(
+  semesterRecordId: string,
+  courses: readonly CalculatedCourse[],
+): Promise<string[]> {
+  const batchPrefix = Date.now().toString(36).padStart(10, "0");
+  const rows = courses.map((course, index) => ({
+    id: `${batchPrefix}-${String(index).padStart(4, "0")}-${crypto.randomUUID().slice(0, 8)}`,
+    semesterRecordId,
+    codeOrTitle: course.codeOrTitle,
+    creditUnit: course.creditUnit,
+    grade: course.grade,
+    gradePoint: course.gradePoint,
+    qualityPoint: course.qualityPoint,
+  }));
+
+  const values = Prisma.join(
+    rows.map(
+      (row) =>
+        Prisma.sql`(${row.id}, ${row.semesterRecordId}, ${row.codeOrTitle}, ${row.creditUnit}, ${row.grade}, ${row.gradePoint}, ${row.qualityPoint})`,
+    ),
+  );
+
+  await prisma.$executeRaw`
+    INSERT INTO "Course" ("id", "semesterRecordId", "codeOrTitle", "creditUnit", "grade", "gradePoint", "qualityPoint")
+    VALUES ${values}
+  `;
+
+  return rows.map((row) => row.id);
 }
 
 export async function POST(request: Request) {
@@ -67,103 +107,101 @@ export async function POST(request: Request) {
   }
 
   try {
-    const savedRecord = await prisma.$transaction(async (tx) => {
-      const existingRecords = await tx.semesterRecord.findMany({
-        where: { userId: user.id },
-        select: {
-          id: true,
-          yearLevel: true,
-          semester: true,
-          totalQualityPoints: true,
-          totalCreditUnits: true,
-          gpa: true,
-          cgpa: true,
+    const existingRecords = await prisma.semesterRecord.findMany({
+      where: { userId: user.id },
+      select: {
+        id: true,
+        yearLevel: true,
+        semester: true,
+        totalQualityPoints: true,
+        totalCreditUnits: true,
+        gpa: true,
+        cgpa: true,
+      },
+      orderBy: [{ yearLevel: "asc" }, { semester: "asc" }],
+    });
+
+    const earlierRecords = existingRecords.filter((record) =>
+      isEarlierSemester(record, { yearLevel, semester }),
+    );
+
+    const calculated = calculateSemesterAndCGPA(
+      validation.courses,
+      earlierRecords,
+    );
+
+    const currentExisting = existingRecords.find(
+      (record) =>
+        record.yearLevel === yearLevel && record.semester === semester,
+    );
+
+    let upsertedId: string;
+
+    if (currentExisting) {
+      const updated = await prisma.semesterRecord.update({
+        where: { id: currentExisting.id },
+        data: {
+          totalQualityPoints: calculated.totalQualityPoints,
+          totalCreditUnits: calculated.totalCreditUnits,
+          gpa: calculated.gpa,
+          cgpa: calculated.cgpa,
         },
-        orderBy: [{ yearLevel: "asc" }, { semester: "asc" }],
+        select: { id: true, gpa: true, cgpa: true },
       });
 
-      const earlierRecords = existingRecords.filter((record) =>
-        isEarlierSemester(record, { yearLevel, semester }),
+      const insertedCourseIds = await insertCoursesForRecord(
+        updated.id,
+        calculated.courses,
       );
 
-      const calculated = calculateSemesterAndCGPA(
-        validation.courses,
-        earlierRecords,
-      );
+      await prisma.course.deleteMany({
+        where: {
+          semesterRecordId: updated.id,
+          id: { notIn: insertedCourseIds },
+        },
+      });
 
-      const currentExisting = existingRecords.find(
-        (record) =>
-          record.yearLevel === yearLevel && record.semester === semester,
-      );
+      upsertedId = updated.id;
+    } else {
+      const created = await prisma.semesterRecord.create({
+        data: {
+          userId: user.id,
+          yearLevel,
+          semester,
+          totalQualityPoints: calculated.totalQualityPoints,
+          totalCreditUnits: calculated.totalCreditUnits,
+          gpa: calculated.gpa,
+          cgpa: calculated.cgpa,
+        },
+        select: { id: true, gpa: true, cgpa: true },
+      });
 
-      let upsertedId: string;
-
-      if (currentExisting) {
-        await tx.course.deleteMany({
-          where: { semesterRecordId: currentExisting.id },
-        });
-
-        const updated = await tx.semesterRecord.update({
-          where: { id: currentExisting.id },
-          data: {
-            totalQualityPoints: calculated.totalQualityPoints,
-            totalCreditUnits: calculated.totalCreditUnits,
-            gpa: calculated.gpa,
-            cgpa: calculated.cgpa,
-            courses: {
-              create: calculated.courses.map((course) => ({
-                codeOrTitle: course.codeOrTitle,
-                creditUnit: course.creditUnit,
-                grade: course.grade,
-                gradePoint: course.gradePoint,
-                qualityPoint: course.qualityPoint,
-              })),
-            },
-          },
-          select: { id: true, gpa: true, cgpa: true },
-        });
-
-        upsertedId = updated.id;
-      } else {
-        const created = await tx.semesterRecord.create({
-          data: {
-            userId: user.id,
-            yearLevel,
-            semester,
-            totalQualityPoints: calculated.totalQualityPoints,
-            totalCreditUnits: calculated.totalCreditUnits,
-            gpa: calculated.gpa,
-            cgpa: calculated.cgpa,
-            courses: {
-              create: calculated.courses.map((course) => ({
-                codeOrTitle: course.codeOrTitle,
-                creditUnit: course.creditUnit,
-                grade: course.grade,
-                gradePoint: course.gradePoint,
-                qualityPoint: course.qualityPoint,
-              })),
-            },
-          },
-          select: { id: true, gpa: true, cgpa: true },
-        });
-
-        upsertedId = created.id;
+      try {
+        await insertCoursesForRecord(created.id, calculated.courses);
+      } catch (insertError) {
+        // Compensate if course insertion fails because HTTP mode has no multi-statement transaction.
+        await prisma.semesterRecord
+          .delete({ where: { id: created.id } })
+          .catch(() => {});
+        throw insertError;
       }
 
-      // Recompute CGPA for any chronologically later semesters if an earlier semester was added/updated.
-      await recalculateLaterSemesters(tx, user.id, { yearLevel, semester });
+      upsertedId = created.id;
+    }
 
-      return {
-        id: upsertedId,
-        mode,
-        yearLevel,
-        semester,
-        totalQualityPoints: calculated.totalQualityPoints,
-        totalCreditUnits: calculated.totalCreditUnits,
-        gpa: calculated.gpa,
-        cgpa: calculated.cgpa,
-      };
-    });
+    // Recompute CGPA for any chronologically later semesters if an earlier semester was added/updated.
+    await recalculateLaterSemesters(prisma, user.id, { yearLevel, semester });
+
+    const savedRecord = {
+      id: upsertedId,
+      mode,
+      yearLevel,
+      semester,
+      totalQualityPoints: calculated.totalQualityPoints,
+      totalCreditUnits: calculated.totalCreditUnits,
+      gpa: calculated.gpa,
+      cgpa: calculated.cgpa,
+    };
 
     return NextResponse.json(
       {

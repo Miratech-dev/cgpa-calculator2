@@ -58,47 +58,36 @@ export async function DELETE(
   }
 
   try {
-    const result = await prisma.$transaction(async (tx) => {
-      const existing = await tx.semesterRecord.findFirst({
-        where: {
-          id: recordId,
-          userId: user.id,
-        },
-        select: {
-          id: true,
-          yearLevel: true,
-          semester: true,
-        },
-      });
-
-      if (!existing) {
-        return null;
-      }
-
-      await tx.semesterRecord.delete({
-        where: { id: existing.id },
-      });
-
-      const updates = await recalculateLaterSemesters(tx, user.id, {
-        yearLevel: existing.yearLevel,
-        semester: existing.semester,
-      });
-
-      return {
-        deletedId: existing.id,
-        recalculatedCount: updates.length,
-      };
+    const existing = await prisma.semesterRecord.findFirst({
+      where: {
+        id: recordId,
+        userId: user.id,
+      },
+      select: {
+        id: true,
+        yearLevel: true,
+        semester: true,
+      },
     });
 
-    if (!result) {
+    if (!existing) {
       return NextResponse.json({ error: "Record not found." }, { status: 404 });
     }
+
+    await prisma.semesterRecord.delete({
+      where: { id: existing.id },
+    });
+
+    const updates = await recalculateLaterSemesters(prisma, user.id, {
+      yearLevel: existing.yearLevel,
+      semester: existing.semester,
+    });
 
     return NextResponse.json(
       {
         ok: true,
-        deletedId: result.deletedId,
-        recalculatedCount: result.recalculatedCount,
+        deletedId: existing.id,
+        recalculatedCount: updates.length,
       },
       { status: 200 },
     );

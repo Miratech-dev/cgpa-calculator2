@@ -36,27 +36,27 @@ const prismaAttemptStore: LoginAttemptStore = {
     nowMs: number,
   ): Promise<LoginAttemptRecord> {
     const nowDate = new Date(nowMs);
-    return prisma.$transaction(async (tx) => {
-      const existing = await tx.loginAttempt.findUnique({
-        where: { identifier },
-        select: { id: true, count: true, windowStart: true },
-      });
+    const cutoffDate = new Date(nowMs - windowMs);
+    const newId = crypto.randomUUID();
 
-      if (!existing || nowMs - existing.windowStart.getTime() >= windowMs) {
-        return tx.loginAttempt.upsert({
-          where: { identifier },
-          update: { count: 1, windowStart: nowDate },
-          create: { identifier, count: 1, windowStart: nowDate },
-          select: { identifier: true, count: true, windowStart: true },
-        });
-      }
+    // Atomic single-statement upsert compatible with stateless HTTP drivers (PrismaNeonHttp).
+    const rows = await prisma.$queryRaw<LoginAttemptRecord[]>`
+      INSERT INTO "LoginAttempt" ("id", "identifier", "count", "windowStart", "updatedAt")
+      VALUES (${newId}, ${identifier}, 1, ${nowDate}, ${nowDate})
+      ON CONFLICT ("identifier") DO UPDATE SET
+        "count" = CASE
+          WHEN "LoginAttempt"."windowStart" <= ${cutoffDate} THEN 1
+          ELSE "LoginAttempt"."count" + 1
+        END,
+        "windowStart" = CASE
+          WHEN "LoginAttempt"."windowStart" <= ${cutoffDate} THEN ${nowDate}
+          ELSE "LoginAttempt"."windowStart"
+        END,
+        "updatedAt" = ${nowDate}
+      RETURNING "identifier", "count", "windowStart"
+    `;
 
-      return tx.loginAttempt.update({
-        where: { identifier },
-        data: { count: { increment: 1 } },
-        select: { identifier: true, count: true, windowStart: true },
-      });
-    });
+    return rows[0];
   },
 
   async reset(identifier: string): Promise<void> {

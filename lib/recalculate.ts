@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { isEarlierSemester } from "./academic-records";
 import { calculateCGPA } from "./calculator";
 
@@ -76,11 +76,11 @@ export function computeLaterSemesterCgpaUpdates(
  * chronologically after `pivot` (or all semesters for the user if `pivot` is omitted).
  */
 export async function recalculateLaterSemesters(
-  tx: Prisma.TransactionClient,
+  db: PrismaClient | Prisma.TransactionClient,
   userId: string,
   pivot?: { yearLevel: number; semester: number },
 ): Promise<LaterSemesterCgpaUpdate[]> {
-  const records = await tx.semesterRecord.findMany({
+  const records = await db.semesterRecord.findMany({
     where: { userId },
     select: {
       id: true,
@@ -94,15 +94,16 @@ export async function recalculateLaterSemesters(
   });
 
   const updates = computeLaterSemesterCgpaUpdates(records, pivot);
+  const changed = updates.filter((u) => u.newCgpa !== u.previousCgpa);
 
-  for (const update of updates) {
-    if (update.newCgpa !== update.previousCgpa) {
-      await tx.semesterRecord.update({
+  await Promise.all(
+    changed.map((update) =>
+      db.semesterRecord.update({
         where: { id: update.id },
         data: { cgpa: update.newCgpa },
-      });
-    }
-  }
+      }),
+    ),
+  );
 
   return updates;
 }
